@@ -50,11 +50,9 @@ if (WITH_PYTHON3_BINDINGS)
     find_package (Python3 REQUIRED)
     find_package (OpenGL REQUIRED)
 
-    if (Boost_VERSION GREATER_EQUAL 106700)
-        set (BOOST_NEEDED_LIBS ${BOOST_NEEDED_LIBS} python)
-    else ()
-        set (BOOST_NEEDED_LIBS ${BOOST_NEEDED_LIBS} python3)
-    endif ()
+    # Boost.Python for the Python 3 found above, e.g. python312. Both FindBoost and
+    # BoostConfig.cmake accept this name and set Boost_PYTHON312_LIBRARY for it.
+    set (BOOST_NEEDED_LIBS ${BOOST_NEEDED_LIBS} python${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR})
 endif ()
 
 find_package (Boost 1.86.00 REQUIRED COMPONENTS ${BOOST_NEEDED_LIBS})
@@ -264,7 +262,7 @@ if (WITH_PYTHON3_BINDINGS)
     target_link_libraries (appleseed.python3
         appleseed
         glad
-        ${Boost_PYTHON3_LIBRARY}        # Only Boost.Python3 library
+        ${Boost_PYTHON${Python3_VERSION_MAJOR}${Python3_VERSION_MINOR}_LIBRARY}     # Only Boost.Python3 library
     )
 
     if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
