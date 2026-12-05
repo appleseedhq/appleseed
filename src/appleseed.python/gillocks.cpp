@@ -30,8 +30,23 @@
 // Interface header.
 #include "gillocks.h"
 
+namespace
+{
+    bool python_threads_initialized()
+    {
+#if PY_VERSION_HEX >= 0x03070000
+        // Since Python 3.7 the GIL is created by Py_Initialize(), so this is
+        // what PyEval_ThreadsInitialized() checked. That function is
+        // deprecated since Python 3.9 and was removed in Python 3.13.
+        return Py_IsInitialized() != 0;
+#else
+        return PyEval_ThreadsInitialized() != 0;
+#endif
+    }
+}
+
 ScopedGILLock::ScopedGILLock()
-  : m_threads_initialized(PyEval_ThreadsInitialized() ? true : false)
+  : m_threads_initialized(python_threads_initialized())
 {
     if (m_threads_initialized)
         m_state = PyGILState_Ensure();
@@ -44,7 +59,7 @@ ScopedGILLock::~ScopedGILLock()
 }
 
 ScopedGILUnlock::ScopedGILUnlock()
-  : m_threads_initialized(PyEval_ThreadsInitialized() ? true : false)
+  : m_threads_initialized(python_threads_initialized())
 {
     if (m_threads_initialized)
         m_state = PyEval_SaveThread();
