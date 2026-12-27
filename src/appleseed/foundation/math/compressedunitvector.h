@@ -32,8 +32,12 @@
 #include "foundation/math/scalar.h"
 #include "foundation/math/vector.h"
 #include "foundation/platform/compiler.h"
+#ifdef APPLESEED_USE_SSE
+#include "foundation/platform/sse.h"
+#endif
 
 // Standard headers.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -100,6 +104,70 @@ inline CompressedUnitVector::CompressedUnitVector(const Vector3f& vec)
         projected[1] = floor16(vec[1] * inv_l1_norm);
     }
 
+#ifdef APPLESEED_USE_SSE
+
+    // Decode the four neighbors (i, j) = (0, 0), (0, 1), (1, 0), (1, 1) at once,
+    // with the same operations as oct_decode().
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 sign_mask = _mm_set1_ps(-0.0f);
+
+    // Neighbor coordinates wrap around like ValueType.
+    const __m128i bits_x =
+        _mm_srai_epi32(_mm_slli_epi32(_mm_add_epi32(_mm_set1_epi32(projected[0]), _mm_setr_epi32(0, 0, 1, 1)), 16), 16);
+    const __m128i bits_y =
+        _mm_srai_epi32(_mm_slli_epi32(_mm_add_epi32(_mm_set1_epi32(projected[1]), _mm_setr_epi32(0, 1, 0, 1)), 16), 16);
+
+    // Only -32768 maps outside [-1, 1] because 32767 * (1.0f / 32767.0f) == 1.0f.
+    const __m128 rcp_32767 = _mm_set1_ps(1.0f / 32767.0f);
+    const __m128 x = _mm_max_ps(_mm_mul_ps(_mm_cvtepi32_ps(bits_x), rcp_32767), _mm_set1_ps(-1.0f));
+    const __m128 y = _mm_max_ps(_mm_mul_ps(_mm_cvtepi32_ps(bits_y), rcp_32767), _mm_set1_ps(-1.0f));
+    const __m128 abs_x = _mm_andnot_ps(sign_mask, x);
+    const __m128 abs_y = _mm_andnot_ps(sign_mask, y);
+    const __m128 z = _mm_sub_ps(one, _mm_add_ps(abs_x, abs_y));
+
+    const __m128 folded_x = _mm_xor_ps(_mm_sub_ps(one, abs_y), _mm_and_ps(_mm_cmplt_ps(x, zero), sign_mask));
+    const __m128 folded_y = _mm_xor_ps(_mm_sub_ps(one, abs_x), _mm_and_ps(_mm_cmplt_ps(y, zero), sign_mask));
+    const __m128 folded = _mm_cmplt_ps(z, zero);
+    const __m128 dx = _mm_or_ps(_mm_and_ps(folded, folded_x), _mm_andnot_ps(folded, x));
+    const __m128 dy = _mm_or_ps(_mm_and_ps(folded, folded_y), _mm_andnot_ps(folded, y));
+
+    const __m128 square_norm = _mm_add_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), _mm_mul_ps(z, z));
+    const __m128 rcp_norm = _mm_div_ps(one, _mm_sqrt_ps(square_norm));
+
+    const __m128 dot_xy =
+        _mm_add_ps(
+            _mm_mul_ps(_mm_set1_ps(vec[0]), _mm_mul_ps(dx, rcp_norm)),
+            _mm_mul_ps(_mm_set1_ps(vec[1]), _mm_mul_ps(dy, rcp_norm)));
+    const __m128 dots = _mm_add_ps(dot_xy, _mm_mul_ps(_mm_set1_ps(vec[2]), _mm_mul_ps(z, rcp_norm)));
+
+    // Keep the first neighbor with the largest absolute dot product, or (0, 0) if none is positive.
+    const __m128 abs_dots = _mm_andnot_ps(sign_mask, dots);
+    const __m128 positive = _mm_cmpgt_ps(abs_dots, zero);
+    __m128 error = _mm_and_ps(positive, abs_dots);
+    __m128i best =
+        _mm_and_si128(
+            _mm_castps_si128(positive),
+            _mm_or_si128(_mm_and_si128(bits_x, _mm_set1_epi32(0xFFFF)), _mm_slli_epi32(bits_y, 16)));
+
+    const __m128 other_error = _mm_shuffle_ps(error, error, _MM_SHUFFLE(2, 3, 0, 1));
+    const __m128i other_best = _mm_shuffle_epi32(best, _MM_SHUFFLE(2, 3, 0, 1));
+    const __m128i other_wins = _mm_castps_si128(_mm_cmpgt_ps(other_error, error));
+    error = _mm_max_ps(other_error, error);
+    best = _mm_or_si128(_mm_and_si128(other_wins, other_best), _mm_andnot_si128(other_wins, best));
+
+    const __m128i last_wins = _mm_castps_si128(_mm_cmpgt_ps(_mm_movehl_ps(error, error), error));
+    best =
+        _mm_or_si128(
+            _mm_and_si128(last_wins, _mm_shuffle_epi32(best, _MM_SHUFFLE(3, 2, 3, 2))),
+            _mm_andnot_si128(last_wins, best));
+
+    const std::uint32_t packed = static_cast<std::uint32_t>(_mm_cvtsi128_si32(best));
+    m_bits[0] = static_cast<ValueType>(packed & 0xFFFF);
+    m_bits[1] = static_cast<ValueType>(packed >> 16);
+
+#else
+
     ValueType best_projected[2] = {0, 0};
     float error = 0.0f;
 
@@ -127,6 +195,8 @@ inline CompressedUnitVector::CompressedUnitVector(const Vector3f& vec)
 
     m_bits[0] = best_projected[0];
     m_bits[1] = best_projected[1];
+
+#endif
 }
 
 inline CompressedUnitVector::operator Vector3f() const
@@ -161,21 +231,20 @@ inline CompressedUnitVector::ValueType CompressedUnitVector::floor16(const float
 
 inline Vector3f CompressedUnitVector::oct_decode(const ValueType bits[2])
 {
-    Vector3f vec;
-
+    // Only -32768 maps outside [-1, 1] because 32767 * (1.0f / 32767.0f) == 1.0f.
     const float Rcp32767 = 1.0f / 32767.0f;
-    vec[0] = clamp(bits[0] * Rcp32767, -1.0f, 1.0f);
-    vec[1] = clamp(bits[1] * Rcp32767, -1.0f, 1.0f);
-    vec[2] = 1.0f - (std::abs(vec[0]) + std::abs(vec[1]));
+    const float x = std::max(bits[0] * Rcp32767, -1.0f);
+    const float y = std::max(bits[1] * Rcp32767, -1.0f);
+    const float abs_x = std::abs(x);
+    const float abs_y = std::abs(y);
+    const float z = 1.0f - (abs_x + abs_y);
 
-    if (vec[2] < 0.0f)
-    {
-        const float tmp = vec[0];
-        vec[0] = (1.0f - std::abs(vec[1])) * sign_not_zero(tmp);
-        vec[1] = (1.0f - std::abs(tmp)) * sign_not_zero(vec[1]);
-    }
+    // Compute both hemispheres and select, so that loops over arrays can be vectorized.
+    const float folded_x = (1.0f - abs_y) * sign_not_zero(x);
+    const float folded_y = (1.0f - abs_x) * sign_not_zero(y);
+    const bool folded = z < 0.0f;
 
-    return normalize(vec);
+    return normalize(Vector3f(folded ? folded_x : x, folded ? folded_y : y, z));
 }
 
 }       // namespace foundation
