@@ -361,7 +361,10 @@ struct MasterRenderer::Impl
             abort_switch.is_aborted())
         {
             recorder.on_render_end(m_project);
-            return renderer_controller.get_status();
+            return
+                abort_switch.is_aborted()
+                    ? renderer_controller.get_status()
+                    : IRendererController::AbortRendering;
         }
 
         // Report whether Embree is used or not.
@@ -401,7 +404,10 @@ struct MasterRenderer::Impl
             abort_switch.is_aborted())
         {
             recorder.on_render_end(m_project);
-            return renderer_controller.get_status();
+            return
+                abort_switch.is_aborted()
+                    ? renderer_controller.get_status()
+                    : IRendererController::AbortRendering;
         }
 
         // Execute the main rendering loop.
