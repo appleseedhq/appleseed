@@ -81,11 +81,16 @@ def safe_remove(filepath):
 
 
 def walk(directory, recursive):
-    if recursive:
-        for dirpath, dirnames, filenames in os.walk(directory):
-            yield dirpath, dirnames, filenames
-    else:
-        yield next(os.walk(directory))
+    directories = os.walk(directory)
+    if not recursive:
+        directories = [next(directories)]
+
+    for dirpath, dirnames, filenames in directories:
+        # os.walk() descends into directories in dirnames order, so sorting
+        # this list in place also makes the recursive traversal predictable.
+        dirnames.sort()
+        filenames.sort()
+        yield dirpath, dirnames, filenames
 
 
 def should_skip(path):
