@@ -32,6 +32,7 @@
 import argparse
 import colorama
 import datetime
+import html
 import os
 import png
 import subprocess
@@ -181,6 +182,24 @@ def command_is_valid(command):
         pass
 
     return False
+
+
+def get_appleseed_version(args):
+    # A report-only run may describe images rendered by a different binary.
+    if args.skip_rendering:
+        return "N/A (rendering skipped)"
+
+    try:
+        output = subprocess.check_output(
+            [args.tool_path, "--version"],
+            stderr=subprocess.STDOUT,
+            timeout=10,
+            encoding="utf-8",
+            errors="replace").strip()
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return "N/A (version query failed)"
+
+    return output or "N/A (no version output)"
 
 
 # --------------------------------------------------------------------------------------------------
@@ -358,7 +377,8 @@ class ReportWriter:
                                        'max-diff-comps-count-allowed': MAX_DIFFERING_COMPONENTS,
                                        'git-commit-hash': git_commit_hash,
                                        'git-commit-title': git_commit_title,
-                                       'git-commit-html-fragment': git_commit_html_fragment}))
+                                       'git-commit-html-fragment': git_commit_html_fragment,
+                                       'appleseed-version': html.escape(get_appleseed_version(args))}))
         self.file.flush()
     
     def __write_stats(self, results):
